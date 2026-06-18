@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:printing/printing.dart';
 
 import '../meal_icons.dart';
 import '../models/meal_record.dart';
 import '../models/person.dart';
+import '../services/bill_pdf.dart';
 import '../store/tiffin_store.dart';
 import 'day_detail_screen.dart';
 
@@ -62,7 +64,19 @@ class _BillScreenState extends State<BillScreen> {
             .where((t) => result.lines.containsKey(t))
             .toList();
         return Scaffold(
-          appBar: AppBar(title: Text('Bill · ${person.name}')),
+          appBar: AppBar(
+            title: Text('Bill · ${person.name}'),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.ios_share_rounded),
+                tooltip: 'Share PDF',
+                onPressed: hasOrders
+                    ? () => _sharePdf(person, range, result)
+                    : () => _toast('Nothing to bill for this period.'),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
@@ -446,6 +460,63 @@ class _BillScreenState extends State<BillScreen> {
       ),
     );
   }
+
+  /// Build an invoice PDF for the current range and open the OS share sheet
+  /// (WhatsApp, email, etc.) so the vendor can send it to the customer.
+  Future<void> _sharePdf(
+      Person person, DateTimeRange range, BillResult result) async {
+    final store = TiffinStore.instance;
+    final meals = MealType.values
+        .where((t) => person.meals.any((m) => m.type == t))
+        .toList();
+    final start = DateTime(range.start.year, range.start.month, range.start.day);
+    final end = DateTime(range.end.year, range.end.month, range.end.day);
+
+    final days = <BillDay>[];
+    for (var day = start;
+        !day.isAfter(end);
+        day = day.add(const Duration(days: 1))) {
+      days.add(BillDay(day, {
+        for (final m in meals) m: store.recordFor(person.id, day, m),
+      }));
+    }
+
+    try {
+      final bytes = await buildBillPdf(
+        brand: 'Tiffin Khaata',
+        personName: person.name,
+        start: start,
+        end: end,
+        meals: meals,
+        result: result,
+        includeUnverified: _includeUnverified,
+        days: days,
+        generatedAt: DateTime.now(),
+      );
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: 'TiffinKhaata_${_slug(person.name)}_'
+            '${_fileDate(start)}-${_fileDate(end)}.pdf',
+      );
+    } catch (e) {
+      _toast('Could not generate the PDF. Please try again.');
+    }
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  static String _slug(String name) {
+    final s = name.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-');
+    final trimmed = s.replaceAll(RegExp(r'^-+|-+$'), '');
+    return trimmed.isEmpty ? 'customer' : trimmed;
+  }
+
+  static String _fileDate(DateTime d) =>
+      '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
 
   Future<void> _pickRange() async {
     final now = DateTime.now();
